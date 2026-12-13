@@ -1,0 +1,6 @@
+.env
+data/
+*.session
+*.session-journal
+*.sqlite3
+__pycache__/

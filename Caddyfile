@@ -1,0 +1,7 @@
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy telegram-mcp:8000 {
+		# Streamable HTTP sends events; don't buffer them.
+		flush_interval -1
+	}
+}

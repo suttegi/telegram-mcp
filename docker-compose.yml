@@ -1,0 +1,43 @@
+services:
+  telegram-mcp:
+    build: .
+    image: telegram-mcp:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      HOST: 0.0.0.0
+      PORT: "8000"
+    volumes:
+      - ./data:/data
+    # Only reachable from the server itself; the HTTPS proxy talks to it.
+    ports:
+      - "127.0.0.1:8765:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  # HTTPS with automatic Let's Encrypt certificates.
+  # Started only with:  docker compose --profile caddy up -d
+  # Skip it if ports 80/443 are already used by nginx etc. (see README).
+  caddy:
+    image: caddy:2
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on: [telegram-mcp]
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
