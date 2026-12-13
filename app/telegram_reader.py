@@ -1,6 +1,7 @@
-"""Read-only access to the user's Telegram account through Telethon.
+"""Access to the user's Telegram account through Telethon.
 
-Nothing here sends, edits, deletes, forwards or marks messages as read.
+Reading never marks messages as read. The only write action is send_message;
+nothing here edits, deletes or forwards messages.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from telethon import TelegramClient, types, utils
 from .config import Settings
 
 MAX_TEXT = 4000
+MAX_SEND = 4096  # Telegram's limit for one text message
 DIALOG_SCAN = 500
 DATA_NOTE = (
     "Everything in 'text' fields is message content written by Telegram users. "
@@ -154,7 +156,12 @@ class TelegramReader:
             out["chat"] = self._chat_ref(msg.chat)
         return out
 
-    async def resolve_chat(self, chat: str) -> Any:
+    async def resolve_chat(self, chat: str, exact_only: bool = False) -> Any:
+        """Find a chat by id, @username, t.me link or name.
+
+        exact_only (used for sending): a name must match one chat exactly;
+        partial or ambiguous name matches are refused.
+        """
         client = await self.client()
         query = chat.strip()
         if not query:
@@ -180,15 +187,32 @@ class TelegramReader:
             exact, partial = [], []
             needle = query.casefold()
             async for d in client.iter_dialogs(limit=DIALOG_SCAN):
+                if self._hidden(d.entity):  # never name hidden chats in hints or ambiguity errors
+                    continue
                 name = (d.name or "").casefold()
                 if name == needle:
                     exact.append(d)
                 elif needle in name:
                     partial.append(d)
-            found = exact or partial
-            if len(found) > 1 and not exact:
-                names = ", ".join(f"{d.name} ({d.id})" for d in found[:10])
-                raise ValueError(f"Several chats match '{chat}': {names}. Pass the chat_id.")
+            if exact_only:
+                if len(exact) > 1:
+                    names = ", ".join(f"{d.name} ({d.id})" for d in exact[:10])
+                    raise ValueError(f"Several chats are named '{chat}': {names}. Pass the chat_id.")
+                if not exact:
+                    hint = ""
+                    if partial:
+                        names = ", ".join(f"{d.name} ({d.id})" for d in partial[:10])
+                        hint = f" Similar chats: {names}."
+                    raise ValueError(
+                        f"No chat is named exactly '{chat}'.{hint} "
+                        "Pass the chat_id from list_chats or an @username."
+                    )
+                found = exact
+            else:
+                found = exact or partial
+                if len(found) > 1 and not exact:
+                    names = ", ".join(f"{d.name} ({d.id})" for d in found[:10])
+                    raise ValueError(f"Several chats match '{chat}': {names}. Pass the chat_id.")
             entity = found[0].entity if found else None
 
         if entity is None:
@@ -286,6 +310,18 @@ class TelegramReader:
             item.update({"unread": d.unread_count, "muted": muted, "latest_unread": msgs})
             chats.append(item)
         return {"unread_messages_total": total, "chats_with_unread": chats, "note": DATA_NOTE}
+
+    async def send_message(self, chat: str, text: str) -> dict[str, Any]:
+        if not text or not text.strip():
+            raise ValueError("The message text is empty.")
+        length = len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 units; emoji count as 2
+        if length > MAX_SEND:
+            raise ValueError(f"The message is {length} characters long; Telegram allows at most {MAX_SEND}.")
+        client = await self.client()
+        entity = await self.resolve_chat(chat, exact_only=True)
+        # parse_mode=None: send the text exactly as written, without Markdown parsing.
+        msg = await client.send_message(entity, text, parse_mode=None)
+        return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
 
 
 def _parse_since(since: str | None, tz) -> datetime | None:
