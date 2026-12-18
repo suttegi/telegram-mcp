@@ -420,7 +420,6 @@ class TelegramReader:
         msg = await client.send_message(entity, text, parse_mode=None)
         return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
 
-
     # ---------- stickers ----------
     @staticmethod
     def _sticker_emoji(doc: Any) -> str | None:
@@ -499,7 +498,7 @@ class TelegramReader:
                 raise bad
             idx = _number(num, bad)
             docs, _ = await self._set_contents(client, _set_name(name))
-            if idx >= len(docs):
+            if idx < 0 or idx >= len(docs):
                 raise ValueError(f"There is no sticker number {idx} in this set (it has {len(docs)}).")
             return docs[idx]
         if ref.startswith("msg/"):
