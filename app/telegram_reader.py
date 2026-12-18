@@ -1,25 +1,31 @@
 """Access to the user's Telegram account through Telethon.
 
-Reading never marks messages as read. The only write action is send_message;
-nothing here edits, deletes or forwards messages. Downloaded files are kept in
-memory only and never written to the server's disk.
+Reading never marks messages as read. The write actions are send_message,
+send_sticker and send_file; nothing here edits, deletes or forwards messages.
+Downloaded and uploaded files are kept in memory only and never written to the
+server's disk.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import io
 import logging
 import mimetypes
 import re
 from datetime import datetime, timezone
 from typing import Any
 
-from telethon import TelegramClient, errors, types, utils
+from telethon import TelegramClient, errors, functions, types, utils
 
 from .config import Settings
 
 MAX_TEXT = 4000
 MAX_SEND = 4096  # Telegram's limit for one text message
+MAX_CAPTION = 1024  # Telegram's limit for a file caption
+MAX_FILE_NAME = 200
 DIALOG_SCAN = 500
 MEDIA_SCAN = 2000  # how many messages read_chat(media_only=True) looks through at most
 FLOOD_WAIT_MAX = 30  # wait out a Telegram flood wait up to this many seconds, otherwise report it
@@ -413,6 +419,145 @@ class TelegramReader:
         # parse_mode=None: send the text exactly as written, without Markdown parsing.
         msg = await client.send_message(entity, text, parse_mode=None)
         return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
+
+
+    # ---------- stickers ----------
+    @staticmethod
+    def _sticker_emoji(doc: Any) -> str | None:
+        for attr in getattr(doc, "attributes", None) or []:
+            if isinstance(attr, types.DocumentAttributeSticker):
+                return attr.alt or None
+        return None
+
+    async def list_stickers(self, sticker_set: str | None, emoji: str | None, limit: int) -> dict[str, Any]:
+        client = await self.client()
+        limit = max(1, min(limit, 200))
+        want = (emoji or "").strip() or None
+
+        def pick(docs: list[Any], ref) -> list[dict[str, Any]]:
+            out = []
+            for i, doc in enumerate(docs):
+                alt = self._sticker_emoji(doc)
+                if want and alt != want:
+                    continue
+                item: dict[str, Any] = {"sticker": ref(i)}
+                if alt:
+                    item["emoji"] = alt
+                out.append(item)
+                if len(out) >= limit:
+                    break
+            return out
+
+        if sticker_set:
+            name = _set_name(sticker_set)
+            docs = await self._set_documents(client, name)
+            return {"sticker_set": name, "count": len(docs),
+                    "stickers": pick(docs, lambda i: f"set/{name}/{i}"),
+                    "how_to_send": "Pass a 'sticker' value to send_sticker."}
+
+        recent = await client(functions.messages.GetRecentStickersRequest(attached=False, hash=0))
+        installed = await client(functions.messages.GetAllStickersRequest(hash=0))
+        sets = [{"title": s.title, "short_name": s.short_name, "count": s.count}
+                for s in getattr(installed, "sets", []) or []]
+        return {"recent": pick(list(getattr(recent, "stickers", []) or []), lambda i: f"recent/{i}"),
+                "installed_sets": sets[:limit],
+                "how_to_send": "Pass a 'sticker' value to send_sticker, or call list_stickers with a set's "
+                               "short_name to see its stickers."}
+
+    async def _set_documents(self, client: TelegramClient, name: str) -> list[Any]:
+        try:
+            res = await client(functions.messages.GetStickerSetRequest(
+                stickerset=types.InputStickerSetShortName(short_name=name), hash=0))
+        except errors.StickersetInvalidError:
+            raise ValueError(f"Sticker set '{name}' was not found. Use list_stickers to see installed sets.")
+        return list(getattr(res, "documents", []) or [])
+
+    async def _sticker_document(self, client: TelegramClient, ref: str) -> Any:
+        ref = ref.strip()
+        bad = ValueError("'sticker' must be a value from list_stickers (recent/<n> or set/<short_name>/<n>) "
+                         "or msg/<chat>/<message_id> for a sticker someone sent.")
+        if ref.startswith("recent/"):
+            idx = _index(ref[len("recent/"):], bad)
+            recent = await client(functions.messages.GetRecentStickersRequest(attached=False, hash=0))
+            docs = list(getattr(recent, "stickers", []) or [])
+        elif ref.startswith("set/"):
+            name, _, num = ref[len("set/"):].rpartition("/")
+            if not name:
+                raise bad
+            idx = _index(num, bad)
+            docs = await self._set_documents(client, _set_name(name))
+        elif ref.startswith("msg/"):
+            chat, _, num = ref[len("msg/"):].rpartition("/")
+            if not chat:
+                raise bad
+            entity = await self.resolve_chat(chat)
+            msg = await self._get_message(client, entity, _index(num, bad))
+            if not msg.sticker:
+                raise ValueError(f"Message {msg.id} is not a sticker.")
+            return msg.media.document
+        else:
+            raise bad
+        if idx >= len(docs):
+            raise ValueError(f"There is no sticker number {idx} there (it has {len(docs)}).")
+        return docs[idx]
+
+    async def send_sticker(self, chat: str, sticker: str) -> dict[str, Any]:
+        client = await self.client()
+        doc = await self._sticker_document(client, sticker)
+        entity = await self.resolve_chat(chat, exact_only=True)
+        msg = await client.send_file(entity, doc)
+        return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
+
+    # ---------- files ----------
+    async def send_file(self, chat: str, file_name: str, file_base64: str | None, file_text: str | None,
+                        caption: str | None, as_document: bool) -> dict[str, Any]:
+        if (file_base64 is None) == (file_text is None):
+            raise ValueError("Pass exactly one of file_base64 (any file) or file_text (a text file).")
+        name = (file_name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if not name or name in (".", ".."):
+            raise ValueError("file_name is empty. Give the file a name with an extension, e.g. report.pdf.")
+        if len(name) > MAX_FILE_NAME:
+            raise ValueError(f"file_name is longer than {MAX_FILE_NAME} characters.")
+        if file_text is not None:
+            data = file_text.encode("utf-8")
+        else:
+            try:
+                data = base64.b64decode("".join(file_base64.split()), validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError("file_base64 is not valid base64.")
+        if not data:
+            raise ValueError("The file is empty.")
+        limit = self.s.max_upload_bytes
+        if len(data) > limit:
+            raise ValueError(f"The file is {_mb(len(data))}; the upload limit is {_mb(limit)} "
+                             "(MAX_UPLOAD_MB on the server). Nothing was sent.")
+        if caption:
+            length = len(caption.encode("utf-16-le")) // 2
+            if length > MAX_CAPTION:
+                raise ValueError(f"The caption is {length} characters long; Telegram allows at most {MAX_CAPTION}.")
+        client = await self.client()
+        entity = await self.resolve_chat(chat, exact_only=True)
+        buf = io.BytesIO(data)
+        buf.name = name  # Telethon takes the file name and type from this
+        msg = await client.send_file(entity, buf, caption=caption or None, parse_mode=None,
+                                     force_document=as_document)
+        return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
+
+
+def _set_name(value: str) -> str:
+    """A sticker set's short name, from the name itself or a t.me/addstickers link."""
+    value = value.strip()
+    link = re.match(r"^(?:https?://)?t\.me/addstickers/([A-Za-z0-9_]+)/?$", value)
+    name = link.group(1) if link else value
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
+        raise ValueError(f"'{value}' is not a sticker set short name.")
+    return name
+
+
+def _index(value: str, error: ValueError) -> int:
+    if not re.fullmatch(r"\d{1,4}", value or ""):
+        raise error
+    return int(value)
 
 
 def _mb(size: int) -> str:

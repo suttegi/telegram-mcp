@@ -33,6 +33,7 @@ class Settings:
     exclude_chats: frozenset[int] = field(default_factory=frozenset)
     extra_redirect_uris: frozenset[str] = field(default_factory=frozenset)
     max_download_bytes: int = 20 * 1024 * 1024
+    max_upload_bytes: int = 20 * 1024 * 1024
     host: str = "0.0.0.0"
     port: int = 8000
 
@@ -112,6 +113,14 @@ def load_settings() -> Settings:
     if not 0 < max_mb <= 2000:
         _fail(f"MAX_DOWNLOAD_MB '{max_mb_raw}' must be a number of megabytes between 0 and 2000.")
 
+    max_up_raw = _env("MAX_UPLOAD_MB", "20")
+    try:
+        max_up = float(max_up_raw)
+    except ValueError:
+        max_up = -1
+    if not 0 < max_up <= 2000:
+        _fail(f"MAX_UPLOAD_MB '{max_up_raw}' must be a number of megabytes between 0 and 2000.")
+
     port = _env("PORT", "8000")
     return Settings(
         api_id=api_id,
@@ -124,6 +133,7 @@ def load_settings() -> Settings:
         exclude_chats=frozenset(exclude),
         extra_redirect_uris=frozenset(extra_redirects),
         max_download_bytes=int(max_mb * 1024 * 1024),
+        max_upload_bytes=int(max_up * 1024 * 1024),
         host=_env("HOST", "0.0.0.0"),
         port=int(port),
     )
