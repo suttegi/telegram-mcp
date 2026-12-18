@@ -158,11 +158,12 @@ async def download_media(
 async def send_message(
     chat: Annotated[str, Field(description="chat_id from list_chats, an @username, a t.me link, or the chat's exact name.")],
     text: Annotated[str, Field(description="The message text, sent exactly as written (up to 4096 characters).")],
+    reply_to: Annotated[int | None, Field(description="Optional message id to reply to. In a group with topics, reply to a message in a topic (or the topic's first message id) to post into that topic.")] = None,
 ) -> dict[str, Any]:
     """Send a text message to one chat as the owner. The message really is sent and others will see it.
     Use it only when the owner asked to send this message. A name must match one chat exactly;
     otherwise pass the chat_id."""
-    return await _run(reader.send_message(chat, text))
+    return await _run(reader.send_message(chat, text, reply_to))
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -180,10 +181,11 @@ async def list_stickers(
 async def send_sticker(
     chat: Annotated[str, Field(description="chat_id from list_chats, an @username, a t.me link, or the chat's exact name.")],
     sticker: Annotated[str, Field(description="A 'sticker' value from list_stickers (recent/<id> or set/<short_name>/<n>), or msg/<chat_id>/<message_id> to send the same sticker as that message.")],
+    reply_to: Annotated[int | None, Field(description="Optional message id to reply to. In a group with topics, reply to a message in a topic (or the topic's first message id) to post into that topic.")] = None,
 ) -> dict[str, Any]:
     """Send a sticker to one chat as the owner. It really is sent and others will see it.
     Use it only when the owner asked to send a sticker. A name must match one chat exactly; otherwise pass the chat_id."""
-    return await _run(reader.send_sticker(chat, sticker))
+    return await _run(reader.send_sticker(chat, sticker, reply_to))
 
 
 @mcp.tool(annotations=SENDS)
@@ -194,11 +196,12 @@ async def send_file(
     file_text: Annotated[str | None, Field(description="The content of a text file (txt, md, csv, json, code), sent as UTF-8. Pass this or file_base64.")] = None,
     caption: Annotated[str | None, Field(description="Optional text under the file (up to 1024 characters), sent as written.")] = None,
     as_document: Annotated[bool, Field(description="Send a photo or video as a plain file instead of a preview.")] = False,
+    reply_to: Annotated[int | None, Field(description="Optional message id to reply to. In a group with topics, reply to a message in a topic (or the topic's first message id) to post into that topic.")] = None,
 ) -> dict[str, Any]:
     """Send a file to one chat as the owner. It really is sent and others will see it. Photos and videos are shown
     as media unless as_document is true. Files over the server limit (MAX_UPLOAD_MB, default 20 MB) are refused.
     Use it only when the owner asked to send this file. A name must match one chat exactly; otherwise pass the chat_id."""
-    return await _run(reader.send_file(chat, file_name, file_base64, file_text, caption, as_document))
+    return await _run(reader.send_file(chat, file_name, file_base64, file_text, caption, as_document, reply_to))
 
 
 @mcp.custom_route("/connect", methods=["GET", "POST"], include_in_schema=False)

@@ -408,7 +408,7 @@ class TelegramReader:
             out["caption"] = msg.message if len(msg.message) <= MAX_TEXT else msg.message[:MAX_TEXT] + " …[truncated]"
         return out
 
-    async def send_message(self, chat: str, text: str) -> dict[str, Any]:
+    async def send_message(self, chat: str, text: str, reply_to: int | None = None) -> dict[str, Any]:
         if not text or not text.strip():
             raise ValueError("The message text is empty.")
         length = len(text.encode("utf-16-le")) // 2  # Telegram counts UTF-16 units; emoji count as 2
@@ -417,7 +417,7 @@ class TelegramReader:
         client = await self.client()
         entity = await self.resolve_chat(chat, exact_only=True)
         # parse_mode=None: send the text exactly as written, without Markdown parsing.
-        msg = await client.send_message(entity, text, parse_mode=None)
+        msg = await client.send_message(entity, text, parse_mode=None, reply_to=_reply_id(reply_to))
         return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
 
     # ---------- stickers ----------
@@ -512,16 +512,16 @@ class TelegramReader:
             return msg.media.document
         raise bad
 
-    async def send_sticker(self, chat: str, sticker: str) -> dict[str, Any]:
+    async def send_sticker(self, chat: str, sticker: str, reply_to: int | None = None) -> dict[str, Any]:
         client = await self.client()
         doc = await self._sticker_document(client, sticker)
         entity = await self.resolve_chat(chat, exact_only=True)
-        msg = await client.send_file(entity, doc)
+        msg = await client.send_file(entity, doc, reply_to=_reply_id(reply_to))
         return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
 
     # ---------- files ----------
     async def send_file(self, chat: str, file_name: str, file_base64: str | None, file_text: str | None,
-                        caption: str | None, as_document: bool) -> dict[str, Any]:
+                        caption: str | None, as_document: bool, reply_to: int | None = None) -> dict[str, Any]:
         if (file_base64 is None) == (file_text is None):
             raise ValueError("Pass exactly one of file_base64 (any file) or file_text (a text file).")
         name = (file_name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
@@ -560,11 +560,21 @@ class TelegramReader:
         buf = io.BytesIO(data)
         buf.name = name  # Telethon takes the file name and type from this
         try:
-            msg = await client.send_file(entity, buf, caption=caption, parse_mode=None, force_document=as_document)
+            msg = await client.send_file(entity, buf, caption=caption, parse_mode=None, force_document=as_document,
+                                         reply_to=_reply_id(reply_to))
         except (errors.PhotoInvalidDimensionsError, errors.PhotoSaveFileInvalidError, errors.PhotoExtInvalidError):
             raise ValueError("Telegram refused this image as a photo (size or format). Send it again with "
                              "as_document=true to send it as a file.")
         return {"sent": True, "chat": self._chat_ref(entity), "message": self._message(msg)}
+
+
+def _reply_id(value: int | None) -> int | None:
+    """The message to reply to. In a group with topics, replying to a topic's message posts into that topic."""
+    if value is None:
+        return None
+    if not isinstance(value, int) or value <= 0:
+        raise ValueError("reply_to must be a positive message id from read_chat.")
+    return value
 
 
 def _plain_emoji(value: str) -> str:
