@@ -2,3 +2,5 @@ mcp==2.3.0
 Telethon==1.46.0
 cryptg==0.6.1
 uvicorn==0.56.0
+hachoir==3.4.0
+pillow==13.0.0

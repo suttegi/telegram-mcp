@@ -179,7 +179,7 @@ async def list_stickers(
 @mcp.tool(annotations=SENDS)
 async def send_sticker(
     chat: Annotated[str, Field(description="chat_id from list_chats, an @username, a t.me link, or the chat's exact name.")],
-    sticker: Annotated[str, Field(description="A 'sticker' value from list_stickers (recent/<n> or set/<short_name>/<n>), or msg/<chat_id>/<message_id> to send the same sticker as that message.")],
+    sticker: Annotated[str, Field(description="A 'sticker' value from list_stickers (recent/<id> or set/<short_name>/<n>), or msg/<chat_id>/<message_id> to send the same sticker as that message.")],
 ) -> dict[str, Any]:
     """Send a sticker to one chat as the owner. It really is sent and others will see it.
     Use it only when the owner asked to send a sticker. A name must match one chat exactly; otherwise pass the chat_id."""
